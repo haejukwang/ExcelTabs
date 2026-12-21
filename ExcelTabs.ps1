@@ -1,5 +1,5 @@
 ﻿# ExcelTabs.ps1
-# 버전: v10 (2026-12-18)
+# 버전: v11 (2026-12-21)
 # 열린 엑셀 파일들을 화면 위에 탭으로 보여주는 작은 탭바
 # - 탭 클릭: 해당 파일로 전환 (최소화돼 있으면 복원)
 # - "::" 부분을 끌면 이동, 가장자리를 끌면 크기 조절
@@ -12,7 +12,7 @@
 # - 종료: 트레이 아이콘 또는 탭바 빈 곳 오른쪽 클릭 > 종료 (탭바에 x 버튼 없음)
 # - 엑셀 창이 하나도 없으면 탭바 자동 숨김, 엑셀을 열면 다시 표시 (환경설정에서 변경)
 # - 트레이 아이콘 오른쪽 클릭: 환경설정 / 숨기기,보이기 / 종료
-# - 단축키(기본): Ctrl+Alt+왼쪽,위 이전 / Ctrl+Alt+오른쪽,아래 다음
+# - 단축키(기본): Ctrl+Alt+PageUp,위 이전 / Ctrl+Alt+PageDown,아래 다음
 #                 Ctrl+Alt+1~9 n번째, Ctrl+Alt+0 마지막
 #                 Ctrl+Alt+Z 직전 파일, Ctrl+Alt+F 빠른 검색 (환경설정에서 변경)
 # - 설정 파일: %APPDATA%\ExcelTabs\settings.json
@@ -225,7 +225,9 @@ public class TabBar : Form {
     private readonly Color cDirty = Color.FromArgb(255, 150, 60);
     private const TextFormatFlags TF = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding;
 
-    private readonly int rowH;
+    private int rowH;                      // 지금 방향의 탭 높이
+    private readonly int rowHV, rowHH;     // 세로용, 가로용 (가로는 얇게)
+    private const int PVH = 2;             // 가로일 때 위아래 여백
     private string[] names = new string[0];
     private string[] tips = new string[0];
     private int[] flags = new int[0];      // 1 = 저장 안 됨, 2 = 고정
@@ -255,7 +257,9 @@ public class TabBar : Form {
         BackColor = cBar;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
                  ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-        rowH = Math.Max(22, fText.Height + 8);
+        rowHV = Math.Max(22, fText.Height + 8);
+        rowHH = Math.Max(16, fText.Height + 2);   // 엑셀 상태 표시줄 정도 높이
+        rowH = rowHV;
         tip.ShowAlways = true;
     }
 
@@ -317,6 +321,7 @@ public class TabBar : Form {
     private Size ComputeLayout(int uw, int uh) {
         Rectangle wa = Screen.FromRectangle(Bounds).WorkingArea;
         int n = names.Length;
+        rowH = Vertical ? rowHV : rowHH;
         tabR = new Rectangle[n];
         prevR = nextR = Rectangle.Empty;
         overflow = false;
@@ -340,8 +345,8 @@ public class TabBar : Form {
                     x += w + GAP;
                 }
                 int rows = y / (rowH + GAP) + 1;
-                H = 2 * P + rows * rowH + (rows - 1) * GAP;
-                viewR = new Rectangle(x0, P, avail, H - 2 * P);
+                H = 2 * PVH + rows * rowH + (rows - 1) * GAP;
+                viewR = new Rectangle(x0, PVH, avail, H - 2 * PVH);
             } else {
                 int x = 0;
                 for (int i = 0; i < n; i++) {
@@ -349,17 +354,17 @@ public class TabBar : Form {
                     x += tabW[i] + GAP;
                 }
                 overflow = n > 0 && sum - GAP > avail;
-                H = 2 * P + rowH;
+                H = 2 * PVH + rowH;
                 if (overflow) {
-                    prevR = new Rectangle(x0, P, ARROW, rowH);
-                    viewR = new Rectangle(prevR.Right + GAP, P, avail - 2 * (ARROW + GAP), rowH);
-                    nextR = new Rectangle(viewR.Right + GAP, P, ARROW, rowH);
+                    prevR = new Rectangle(x0, PVH, ARROW, rowH);
+                    viewR = new Rectangle(prevR.Right + GAP, PVH, avail - 2 * (ARROW + GAP), rowH);
+                    nextR = new Rectangle(viewR.Right + GAP, PVH, ARROW, rowH);
                 } else {
-                    viewR = new Rectangle(x0, P, avail, rowH);
+                    viewR = new Rectangle(x0, PVH, avail, rowH);
                 }
             }
-            gripR = new Rectangle(P, P, GRIP, H - 2 * P);
-            closeR = new Rectangle(W - P - CLOSE, P, CLOSE, rowH);
+            gripR = new Rectangle(P, PVH, GRIP, H - 2 * PVH);
+            closeR = new Rectangle(W - P - CLOSE, PVH, CLOSE, rowH);
         } else {
             int maxTab = 0;
             for (int i = 0; i < n; i++) maxTab = Math.Max(maxTab, tabW[i]);
@@ -808,9 +813,9 @@ $maxChars          = 28
 
 # ---- 단축키 목록 ----
 $hotDefs = @(
-    @{ Id = 1; Name = 'Prev';   Label = '이전 파일';        Def = 'Ctrl+Alt+Left' },
+    @{ Id = 1; Name = 'Prev';   Label = '이전 파일';        Def = 'Ctrl+Alt+PageUp' },
     @{ Id = 3; Name = 'Prev2';  Label = '이전 파일 (보조)'; Def = 'Ctrl+Alt+Up' },
-    @{ Id = 2; Name = 'Next';   Label = '다음 파일';        Def = 'Ctrl+Alt+Right' },
+    @{ Id = 2; Name = 'Next';   Label = '다음 파일';        Def = 'Ctrl+Alt+PageDown' },
     @{ Id = 4; Name = 'Next2';  Label = '다음 파일 (보조)'; Def = 'Ctrl+Alt+Down' },
     @{ Id = 5; Name = 'Toggle'; Label = '직전 파일로';      Def = 'Ctrl+Alt+Z' },
     @{ Id = 6; Name = 'Search'; Label = '빠른 검색';        Def = 'Ctrl+Alt+F' }
@@ -1212,7 +1217,7 @@ function Show-Settings {
         $c = @{}
         $script:dlgC = $c
         $dlg = New-Object System.Windows.Forms.Form
-        $dlg.Text = '엑셀탭 환경설정 (v10)'
+        $dlg.Text = '엑셀탭 환경설정 (v11)'
         $dlg.Font = New-Object System.Drawing.Font('Malgun Gothic', 9)
         $dlg.FormBorderStyle = 'FixedDialog'
         $dlg.MaximizeBox = $false
@@ -1560,7 +1565,7 @@ $miToggle   = $menu.Items.Add('탭바 숨기기')
 [void]$menu.Items.Add('-')
 $miExit     = $menu.Items.Add('종료')
 [void]$menu.Items.Add('-')
-$miVer = $menu.Items.Add('엑셀탭 v10 (2026-12-18)')
+$miVer = $menu.Items.Add('엑셀탭 v11 (2026-12-21)')
 $miVer.Enabled = $false
 $miSettings.Add_Click({ Show-Settings })
 $miToggle.Add_Click({ Toggle-Bar })
@@ -1569,7 +1574,7 @@ $menu.Add_Opening({ $miToggle.Text = if ($script:userHidden) { '탭바 보이기
 
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $tray.Icon = New-TrayIcon
-$tray.Text = '엑셀탭 v10 (더블클릭: 숨기기/보이기)'
+$tray.Text = '엑셀탭 v11 (더블클릭: 숨기기/보이기)'
 $tray.ContextMenuStrip = $menu
 $tray.Add_MouseDoubleClick({ Toggle-Bar })
 $tray.Visible = $true
