@@ -1,5 +1,5 @@
 ﻿# ExcelTabs.ps1
-# 버전: v11 (2026-12-21)
+# 버전: v13 (2026-12-24)
 # 열린 엑셀 파일들을 화면 위에 탭으로 보여주는 작은 탭바
 # - 탭 클릭: 해당 파일로 전환 (최소화돼 있으면 복원)
 # - "::" 부분을 끌면 이동, 가장자리를 끌면 크기 조절
@@ -160,7 +160,7 @@ public static class XlCom {
     }
 }
 
-#pragma warning disable 414
+#pragma warning disable 414, 649
 // 탭바 창. 버튼을 여러 개 만들지 않고 창 하나에 탭을 직접 그림 (가볍게)
 public class TabBar : Form {
     [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr hWnd, int id, int mods, int vk);
@@ -171,6 +171,12 @@ public class TabBar : Form {
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WINDOWPOS {
+        public IntPtr hwnd, hwndInsertAfter;
+        public int x, y, cx, cy, flags;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct APPBARDATA {
@@ -463,22 +469,67 @@ public class TabBar : Form {
 
     private static Rectangle ToRect(RECT r) { return Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom); }
 
+    // 화면 배율(125%, 150% 등)이 있으면 이 프로그램이 보는 좌표와 실제 화면 픽셀이 다름.
+    // 윈도우의 자리 예약(AppBar)은 실제 픽셀 기준이라, 예약할 때만 실제 픽셀로 바꿔서 보냄.
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DEVMODE {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra;
+        public int dmFields;
+        public int dmPositionX, dmPositionY;
+        public int dmDisplayOrientation, dmDisplayFixedOutput;
+        public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public short dmLogPixels;
+        public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+        public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool EnumDisplaySettings(string deviceName, int modeNum, ref DEVMODE dm);
+
+    // monRect(프로그램 좌표) -> 실제 픽셀 배율과 모니터의 실제 픽셀 시작점
+    private void MonitorScale(out double sc, out int ox, out int oy) {
+        sc = 1; ox = monRect.X; oy = monRect.Y;
+        try {
+            Screen scr = Screen.FromRectangle(monRect);
+            DEVMODE dm = new DEVMODE();
+            dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+            if (EnumDisplaySettings(scr.DeviceName, -1, ref dm) && dm.dmPelsWidth > 0 && monRect.Width > 0) {
+                double k = dm.dmPelsWidth / (double)monRect.Width;
+                if (Math.Abs(k - 1.0) > 0.01) { sc = k; ox = dm.dmPositionX; oy = dm.dmPositionY; }
+            }
+        } catch { }
+    }
+
+    private static int Px(int v, double sc) { return (int)Math.Round(v * sc); }
+
+    private Rectangle ToLogical(Rectangle p, double sc, int ox, int oy) {
+        int l = monRect.X + (int)Math.Round((p.Left - ox) / sc);
+        int t = monRect.Y + (int)Math.Round((p.Top - oy) / sc);
+        int r = monRect.X + (int)Math.Round((p.Right - ox) / sc);
+        int b = monRect.Y + (int)Math.Round((p.Bottom - oy) / sc);
+        return Rectangle.FromLTRB(l, t, r, b);
+    }
+
     private void DockLayout() {
         bool vert = DockEdge == 0 || DockEdge == 2;
         Rectangle r = monRect;
+        double sc; int ox, oy;
+        MonitorScale(out sc, out ox, out oy);
+        Rectangle pm = new Rectangle(ox, oy, Px(r.Width, sc), Px(r.Height, sc));   // 실제 픽셀 모니터
         int thick = vert ? ComputeLayout(UserW, r.Height).Width : ComputeLayout(r.Width, 0).Height;
         APPBARDATA d = NewAbd();
         d.uEdge = DockEdge;
-        d.rc = EdgeRect(r, DockEdge, thick);
+        d.rc = EdgeRect(pm, DockEdge, Px(thick, sc));
         SHAppBarMessage(2, ref d);          // ABM_QUERYPOS: 작업 표시줄 등을 피한 자리
         Rectangle q = ToRect(d.rc);
-        if (!vert) thick = ComputeLayout(q.Width, 0).Height;
-        d.rc = EdgeRect(q, DockEdge, thick);
+        if (!vert) thick = ComputeLayout((int)Math.Round(q.Width / sc), 0).Height;
+        d.rc = EdgeRect(q, DockEdge, Px(thick, sc));
         Rectangle want = ToRect(d.rc);
         if (want != abWant) {
             SHAppBarMessage(3, ref d);      // ABM_SETPOS
             abWant = want;
-            abSet = ToRect(d.rc);
+            abSet = ToLogical(ToRect(d.rc), sc, ox, oy);
         }
         Rectangle fin = abSet;
         ComputeLayout(fin.Width, fin.Height);
@@ -723,6 +774,15 @@ public class TabBar : Form {
             if (code == 1 && abReg && !inSizeMove) DockLayout();   // ABN_POSCHANGED
             else if (code == 2) TopMost = m.LParam == IntPtr.Zero;                              // ABN_FULLSCREENAPP
             return;
+        }
+        // 자리 차지 중에는 윈도우가 작업 영역을 바꾸면서 탭바까지 안쪽으로 밀어내는 경우가 있음.
+        // 탭바 위치/크기는 항상 예약한 자리(abSet)로 고정 (사용자가 폭을 끄는 중일 때는 제외)
+        if (m.Msg == 0x0046 && Docked && abReg && !inSizeMove && abSet.Width > 0 && abSet.Height > 0) {   // WM_WINDOWPOSCHANGING
+            WINDOWPOS wp = (WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(WINDOWPOS));
+            bool fix = false;
+            if ((wp.flags & 0x0002) == 0 && (wp.x != abSet.X || wp.y != abSet.Y)) { wp.x = abSet.X; wp.y = abSet.Y; fix = true; }              // SWP_NOMOVE 아님
+            if ((wp.flags & 0x0001) == 0 && (wp.cx != abSet.Width || wp.cy != abSet.Height)) { wp.cx = abSet.Width; wp.cy = abSet.Height; fix = true; }   // SWP_NOSIZE 아님
+            if (fix) Marshal.StructureToPtr(wp, m.LParam, false);
         }
         if (abReg) {
             if (m.Msg == 0x0006) { APPBARDATA d = NewAbd(); SHAppBarMessage(6, ref d); }        // WM_ACTIVATE -> ABM_ACTIVATE
@@ -1217,7 +1277,7 @@ function Show-Settings {
         $c = @{}
         $script:dlgC = $c
         $dlg = New-Object System.Windows.Forms.Form
-        $dlg.Text = '엑셀탭 환경설정 (v11)'
+        $dlg.Text = '엑셀탭 환경설정 (v13)'
         $dlg.Font = New-Object System.Drawing.Font('Malgun Gothic', 9)
         $dlg.FormBorderStyle = 'FixedDialog'
         $dlg.MaximizeBox = $false
@@ -1565,7 +1625,7 @@ $miToggle   = $menu.Items.Add('탭바 숨기기')
 [void]$menu.Items.Add('-')
 $miExit     = $menu.Items.Add('종료')
 [void]$menu.Items.Add('-')
-$miVer = $menu.Items.Add('엑셀탭 v11 (2026-12-21)')
+$miVer = $menu.Items.Add('엑셀탭 v13 (2026-12-24)')
 $miVer.Enabled = $false
 $miSettings.Add_Click({ Show-Settings })
 $miToggle.Add_Click({ Toggle-Bar })
@@ -1574,7 +1634,7 @@ $menu.Add_Opening({ $miToggle.Text = if ($script:userHidden) { '탭바 보이기
 
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $tray.Icon = New-TrayIcon
-$tray.Text = '엑셀탭 v11 (더블클릭: 숨기기/보이기)'
+$tray.Text = '엑셀탭 v13 (더블클릭: 숨기기/보이기)'
 $tray.ContextMenuStrip = $menu
 $tray.Add_MouseDoubleClick({ Toggle-Bar })
 $tray.Visible = $true
